@@ -13,7 +13,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --upgrade pip && pip install -r requirements.txt
+# CPU-only torch first (avoids ~3 GB of CUDA wheels); requirements then reuse it
+RUN pip install --upgrade pip \
+    && pip install torch --index-url https://download.pytorch.org/whl/cpu \
+    && pip install -r requirements.txt
 
 COPY src/ ./src/
 COPY api/ ./api/
@@ -24,6 +27,9 @@ COPY data/ ./data/
 
 # Rebuild deterministic ChromaDB inside container so HNSW index matches container libs
 RUN python -m src.ingest && python -m src.ingest --verify
+
+# Pre-download the cross-encoder so the container needs no model download at request time
+RUN python -c "from sentence_transformers import CrossEncoder; from src.config import RERANKER_MODEL; CrossEncoder(RERANKER_MODEL, device='cpu')"
 
 RUN useradd --create-home --shell /bin/bash appuser && chown -R appuser:appuser /app
 USER appuser

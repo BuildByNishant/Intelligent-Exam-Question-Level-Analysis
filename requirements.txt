@@ -4,7 +4,8 @@ pandas==2.3.3
 numpy
 scipy
 scikit-learn==1.8.0
-xgboost
+xgboost; sys_platform == "darwin"
+xgboost-cpu; sys_platform != "darwin"
 protobuf<=3.20.3
 python-dotenv
 langchain==0.2.16
