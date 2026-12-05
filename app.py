@@ -14,27 +14,16 @@ if not hasattr(np, 'int_'):
     np.int_ = np.int64
 
 import os
-import re
-import joblib
-import scipy.sparse as sp
 import streamlit as st
 import pandas as pd
 from dotenv import load_dotenv
-from pathlib import Path
-from scipy.sparse import hstack
 
-# ── Milestone 2 Imports ──
-from langchain_community.vectorstores import Chroma
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_groq import ChatGroq
-from langgraph.graph import StateGraph, END
-from typing import TypedDict, List
-
-# ── Load Environment ──
-load_dotenv()
+from src.ml_predictor import get_predictor
+from src.generator import AssessmentRAGPipeline
+from src.retriever import get_retriever
 
 # ── Artifacts Path ──
-ARTIFACTS_DIR = Path("artifacts")
+load_dotenv()
 
 # ─────────────────────────────────────────────
 # Page Config
@@ -303,24 +292,14 @@ with tab1:
     </div>""", unsafe_allow_html=True)
 
     @st.cache_resource
-    def load_ml_artifacts():
+    def load_ml_predictor():
         try:
-            vectorizer    = joblib.load(ARTIFACTS_DIR / "vectorizer.pkl")
-            scaler        = joblib.load(ARTIFACTS_DIR / "scaler.pkl")
-            label_encoder = joblib.load(ARTIFACTS_DIR / "encoder.pkl")
-            model         = joblib.load(ARTIFACTS_DIR / "best_model.pkl")
-            return vectorizer, scaler, label_encoder, model
+            return get_predictor()
         except FileNotFoundError as e:
             st.error(f"Model artifact not found: {e}. Make sure .pkl files are in the artifacts/ folder.")
-            return None, None, None, None
+            return None
 
-    vectorizer, scaler, label_encoder, model = load_ml_artifacts()
-
-    def clean_text(text):
-        text = str(text).lower()
-        text = re.sub(r'<[^>]+>', '', text)
-        text = re.sub(r'[^a-z0-9\s]', '', text)
-        return text.strip()
+    ml_predictor = load_ml_predictor()
 
     st.markdown("### Enter Your Question")
     question_text = st.text_area(
@@ -333,22 +312,14 @@ with tab1:
     if st.button("🔍 Predict Difficulty", use_container_width=False):
         if not question_text.strip():
             st.warning("Please enter a question.")
-        elif model is None:
+        elif ml_predictor is None:
             st.error("ML model not loaded.")
         else:
             try:
-                cleaned_q  = clean_text(question_text)
-                word_count = len(cleaned_q.split())
-                char_len   = len(cleaned_q)
-
-                tfidf_features = vectorizer.transform([cleaned_q])
-                num_features   = scaler.transform([[word_count, char_len]])
-                X              = hstack([tfidf_features, sp.csr_matrix(num_features)])
-
-                prediction = model.predict(X)
-                difficulty = label_encoder.inverse_transform(prediction)[0]
-                proba      = model.predict_proba(X)[0]
-                confidence = round(max(proba) * 100, 2)
+                pred_res   = ml_predictor.predict(question_text)
+                difficulty = pred_res.difficulty
+                confidence = pred_res.confidence_pct
+                word_count = pred_res.word_count
 
                 # ── Metrics ──
                 m1, m2, m3 = st.columns(3)
@@ -378,8 +349,8 @@ with tab1:
                 unsafe_allow_html=True)
 
                 prob_df = pd.DataFrame({
-                    "Difficulty": label_encoder.classes_,
-                    "Probability (%)": [round(p * 100, 2) for p in proba]
+                    "Difficulty": list(pred_res.probabilities.keys()),
+                    "Probability (%)": list(pred_res.probabilities.values()),
                 })
                 st.bar_chart(prob_df.set_index("Difficulty"))
                 st.markdown("</div>", unsafe_allow_html=True)
@@ -410,141 +381,21 @@ with tab2:
     </div>""", unsafe_allow_html=True)
 
     @st.cache_resource
-    def load_agent():
+    def load_rag_pipeline():
         try:
-            embeddings = HuggingFaceEmbeddings(
-                model_name="sentence-transformers/all-MiniLM-L6-v2",
-                model_kwargs={"device": "cpu"},
-                encode_kwargs={"normalize_embeddings": True},
-            )
-            vector_store = Chroma(
-                persist_directory="chroma_db",
-                embedding_function=embeddings,
-                collection_name="pedagogy_kb",
-            )
-            retriever = vector_store.as_retriever(
-                search_type="similarity",
-                search_kwargs={"k": 4},
-            )
-            llm = ChatGroq(
-                model="llama-3.3-70b-versatile",
-                temperature=0.3,
-                api_key=os.getenv("GROQ_API_KEY"),
-            )
-            return retriever, llm
+            retriever = get_retriever()
+            return AssessmentRAGPipeline(retriever=retriever, predictor=ml_predictor)
         except Exception as e:
             st.error(f"Agent load error: {e}")
-            return None, None
+            return None
 
-    retriever, llm = load_agent()
-
-    class AssessmentState(TypedDict):
-        exam_questions : List[str]
-        retrieved_docs : List[str]
-        analysis       : str
-        summary        : str
-        gaps           : str
-        advice         : str
-        refs           : str
-        disclaimer     : str
-
-    def rag_retriever_node(state: AssessmentState) -> AssessmentState:
-        combined_query = " ".join(state["exam_questions"])
-        docs           = retriever.invoke(combined_query)
-        st.session_state["steps_completed"] = ["rag_retriever"]
-        return {"retrieved_docs": [doc.page_content for doc in docs]}
-
-    def llm_analyser_node(state: AssessmentState) -> AssessmentState:
-        context   = "\n\n".join(state["retrieved_docs"])
-        questions = "\n".join([f"{i+1}. {q}" for i, q in enumerate(state["exam_questions"])])
-        
-        # ── M1 Predictor Integration ──
-        combined_q = " ".join(state["exam_questions"])
-        cleaned_q  = clean_text(combined_q)
-        word_count = len(cleaned_q.split())
-        char_len   = len(cleaned_q)
-        
-        try:
-            tfidf_features = vectorizer.transform([cleaned_q])
-            num_features   = scaler.transform([[word_count, char_len]])
-            X              = hstack([tfidf_features, sp.csr_matrix(num_features)])
-            difficulty     = label_encoder.inverse_transform(model.predict(X))[0]
-        except Exception:
-            difficulty     = "Unknown (M1 model not loaded)"
-
-        prompt    = f"""
-You are an expert educational assessment designer.
-Using the pedagogy guidelines below, analyse the given exam questions.
-
-If the retrieved context is insufficient or irrelevant, 
-explicitly state that in your GAPS section rather than 
-hallucinating information.
-
-ML Model predicted difficulty: {difficulty}
-
-PEDAGOGY GUIDELINES:
-{context}
-
-EXAM QUESTIONS:
-{questions}
-
-Provide your analysis in EXACTLY this format:
-
-SUMMARY: (overall quality and difficulty distribution)
-
-GAPS: (learning gaps or missing Bloom's taxonomy levels)
-
-ADVICE: (specific improvements for each question)
-
-REFS: (which pedagogy guidelines you referenced)
-
-DISCLAIMER: (educational and ethical notices about this assessment)
-"""
-        response = llm.invoke(prompt)
-        st.session_state["steps_completed"] = ["rag_retriever", "llm_analyser"]
-        return {"analysis": response.content}
-
-    def output_formatter_node(state: AssessmentState) -> AssessmentState:
-        analysis = state["analysis"]
-
-        def extract_section(text, section):
-            try:
-                start    = text.index(f"{section}:") + len(f"{section}:")
-                sections = ["SUMMARY", "GAPS", "ADVICE", "REFS", "DISCLAIMER"]
-                end      = len(text)
-                for ns in [s for s in sections if s != section]:
-                    try:
-                        pos = text.index(f"{ns}:", start)
-                        if pos < end:
-                            end = pos
-                    except ValueError:
-                        continue
-                return text[start:end].strip()
-            except ValueError:
-                return "Not available."
-
-        st.session_state["steps_completed"] = ["rag_retriever", "llm_analyser", "output_formatter"]
-        return {
-            "summary"    : extract_section(analysis, "SUMMARY"),
-            "gaps"       : extract_section(analysis, "GAPS"),
-            "advice"     : extract_section(analysis, "ADVICE"),
-            "refs"       : extract_section(analysis, "REFS"),
-            "disclaimer" : extract_section(analysis, "DISCLAIMER"),
-        }
-
-    @st.cache_resource
-    def build_agent(_retriever, _llm):
-        graph_builder = StateGraph(AssessmentState)
-        graph_builder.add_node("rag_retriever",    rag_retriever_node)
-        graph_builder.add_node("llm_analyser",     llm_analyser_node)
-        graph_builder.add_node("output_formatter", output_formatter_node)
-        graph_builder.set_entry_point("rag_retriever")
-        graph_builder.add_edge("rag_retriever",    "llm_analyser")
-        graph_builder.add_edge("llm_analyser",     "output_formatter")
-        graph_builder.add_edge("output_formatter", END)
-        return graph_builder.compile()
-
-    agent = build_agent(retriever, llm)
+    rag_pipeline = load_rag_pipeline()
+    retrieval_mode = st.selectbox(
+        "Retrieval Strategy:",
+        ["hybrid_rerank", "hybrid", "dense", "bm25"],
+        index=0,
+        help="Hybrid RRF + Cross-Encoder Rerank is the evaluated v2.0 default (93.6% hit-rate@5).",
+    )
 
     # ── Input Section ──
     st.markdown("### 📝 Input Exam Questions")
@@ -593,23 +444,27 @@ DISCLAIMER: (educational and ethical notices about this assessment)
     if st.button("▶️ Run Assessment Agent", use_container_width=False):
         if not exam_questions:
             st.warning("Please enter or load questions first.")
-        elif retriever is None or llm is None:
+        elif rag_pipeline is None:
             st.error("Agent not loaded. Check your API key and ChromaDB.")
         else:
-            with st.spinner("🤖 Agentic pipeline running..."):
+            with st.spinner("🤖 Running hybrid retrieval, reranking & grounded analysis..."):
                 try:
                     st.session_state["steps_completed"] = []
-                    initial_state = AssessmentState(
-                        exam_questions = exam_questions,
-                        retrieved_docs = [],
-                        analysis       = "",
-                        summary        = "",
-                        gaps           = "",
-                        advice         = "",
-                        refs           = "",
-                        disclaimer     = "",
+                    gen_result = rag_pipeline.analyze_questions(
+                        exam_questions,
+                        mode=retrieval_mode,
+                        top_k=5,
+                        on_step=st.session_state["steps_completed"].append,
                     )
-                    result = agent.invoke(initial_state)
+                    result = gen_result.to_dict()
+
+                    st.caption(
+                        f"Mode: `{result['retrieval_mode']}` · "
+                        f"Citation Validity: `{result['citation_validity_pct']}%` "
+                        f"({len(result['valid_cited_chunk_ids'])}/{len(result['cited_chunk_ids'])}) · "
+                        f"Latency: `{result['total_ms']} ms` "
+                        f"(retrieval {result['retrieval_ms']} ms, rerank {result['rerank_ms']} ms, LLM {result['llm_ms']} ms)"
+                    )
 
                     # ── Report Tabs ──
                     st.markdown("""

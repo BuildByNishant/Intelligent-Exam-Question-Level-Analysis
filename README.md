@@ -22,7 +22,38 @@ Traditional exam question formulation relies heavily on manual assessment — a 
 Both milestones are deployed as a single, publicly accessible **Streamlit application** with a professional dark-academic UI.
 
 > **Live App:** [intelligent-exam-question-level-analysis.streamlit.app](https://intelligent-exam-question-level-analysis.streamlit.app)  
-> **Repository:** [IAmNishantSingh/Intelligent-Exam-Question-Level-Analysis](https://github.com/IAmNishantSingh/Intelligent-Exam-Question-Level-Analysis)
+> **Original Team Repository (v1.0):** [IAmNishantSingh/Intelligent-Exam-Question-Level-Analysis](https://github.com/IAmNishantSingh/Intelligent-Exam-Question-Level-Analysis)  
+> **v2.0 Evaluation & Production Fork:** [techatanu/Intelligent-Exam-Question-Level-Analysis](https://github.com/techatanu/Intelligent-Exam-Question-Level-Analysis)
+
+---
+
+## v2.0 Upgrade — RAG Evaluation, Hybrid Retrieval & Production API (Solo Engineering by Atanu Adhikari)
+
+While v1.0 built the end-to-end Streamlit + LangGraph prototype (`k=4` dense-only retrieval, uncited outputs), **v2.0** upgrades the RAG subsystem from an unmeasured demo into an evaluated, regression-tested production service:
+
+- **Deterministic Ingestion (`src/ingest.py`):** Replaced duplicated notebook ingestion (previously 70 chunks ingested twice to 140 vectors, with HNSW binaries missing from git) with idempotent PDF parsing, Table-of-Contents dot-leader filtering, stable `chunk_id`s (`assess_p02_c04`, `bloom_p01_c00`), and `data/chunks.jsonl` (**98 unique chunks**).
+- **50-Question Golden Evaluation Set (`data/eval_dataset.jsonl`):** Hand-curated queries with ground-truth `expected_chunk_ids`, reference answers, and 3 out-of-scope abstention traps.
+- **Measured Retrieval Progression (`eval/eval_retrieval.py`):**
+
+| Strategy | Top-K | Hit-Rate | MRR | Recall | Median Latency (ms) | p95 Latency (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| `baseline_dense_k4` (v1.0) | 4 | 85.1% | 0.6649 | 66.4% | 4.92 | 6.42 |
+| `baseline_dense_k5` | 5 | 87.2% | 0.6691 | 72.1% | 4.64 | 4.94 |
+| `bm25_k5` (`rank_bm25`) | 5 | 87.2% | 0.7826 | 66.8% | 0.14 | 0.19 |
+| `hybrid_rrf_k5` (BM25 + Dense RRF) | 5 | 89.4% | 0.7695 | 70.2% | 4.02 | 4.63 |
+| `hybrid_rerank_k5` (+ `ms-marco-MiniLM-L-6-v2`) | 5 | **93.6%** | **0.8248** | **77.7%** | 40.67 | 47.92 |
+
+- **Grounded Citations & LLM-as-Judge Faithfulness (`src/generator.py`, `src/judge.py`, `eval/eval_e2e.py`, `eval/judge_agreement.py`):** Enforces inline `[chunk_id]` citations, checks citation validity, tracks token cost per 100 queries, evaluates claim-level faithfulness at `temperature=0`, and exports a 20-sample stratified CSV (`eval/human_grading_20.csv`) for human-vs-judge Cohen's $\kappa$ calibration. *(Run `python -m eval.eval_e2e` with `GROQ_API_KEY` set, grade `eval/human_grading_20.csv`, and run `python -m eval.judge_agreement` to populate `eval/results/e2e_eval.json` and `eval/results/judge_calibration.json`.)*
+- **CI Regression Gate (`.github/workflows/eval-ci.yml`):** Automatically runs `pytest`, verifies deterministic indexing, fails the build if `hit_rate@5 < 0.90` or `mrr < 0.78` (`eval/thresholds.json`), and validates the `Dockerfile` build.
+- **FastAPI + Docker (`api/main.py`, `Dockerfile`):** Exposes `/health`, `/predict`, `/analyze`, and `/metrics` for containerized deployment:
+  ```bash
+  # Local FastAPI server
+  uvicorn api.main:app --host 0.0.0.0 --port 8000
+
+  # Docker build & run
+  docker build -t exam-rag-api .
+  docker run -p 8000:8000 -e GROQ_API_KEY=your_key exam-rag-api
+  ```
 
 ---
 

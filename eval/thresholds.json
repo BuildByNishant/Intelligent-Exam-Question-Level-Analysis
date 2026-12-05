@@ -1,0 +1,10 @@
+{
+  "min_hit_rate_at_5": 0.90,
+  "min_mrr": 0.78,
+  "baseline_reference": {
+    "dense_k4_hit_rate": 0.8511,
+    "dense_k4_mrr": 0.6649,
+    "hybrid_rerank_k5_hit_rate": 0.9362,
+    "hybrid_rerank_k5_mrr": 0.8248
+  }
+}
