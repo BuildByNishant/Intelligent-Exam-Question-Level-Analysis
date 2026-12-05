@@ -1,0 +1,12 @@
+.venv/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+.git/
+.DS_Store
+milestone1.ipynb
+milestone2_agent.ipynb
+Report /
+Dataset/
+chroma_db/

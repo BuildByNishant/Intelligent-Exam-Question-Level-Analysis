@@ -1,0 +1,13 @@
+# Render Blueprint: free-tier Docker web service for the FastAPI backend.
+# Deploy: Render dashboard -> New -> Blueprint -> select this repo.
+# Then set GROQ_API_KEY in the service's Environment tab (never commit it).
+services:
+  - type: web
+    name: exam-rag-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false
